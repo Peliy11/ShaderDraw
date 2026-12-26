@@ -317,7 +317,7 @@ local GLOW_LAYERS = 6
 local HIDDEN = CFrame.new(0, 1e5, 0)
 
 local Shader = {}
-local ShaderDraw = { Themes = Themes, Defaults = Defaults, Version = "1.2.0" }
+local ShaderDraw = { Themes = Themes, Defaults = Defaults, Version = "1.2.1" }
 local active = {}
 
 local function check(key, value)
@@ -365,16 +365,27 @@ end
 
 -- Picks how frames reach the screen: a live EditableImage, or image files.
 local function pickBackend()
-	local ok, image = pcall(function()
-		return AssetService:CreateEditableImage({ Size = Vector2.new(N, N) })
+	-- Try every step the live mode needs: some games and executors allow
+	-- creating an image but not drawing to it or showing it on a part.
+	local ok, image, content = pcall(function()
+		local image = AssetService:CreateEditableImage({ Size = Vector2.new(N, N) })
+		image:WritePixelsBuffer(Vector2.zero, Vector2.new(N, N), buffer.create(N * N * 4))
+		local content = Content.fromObject(image)
+		local texture, label = Instance.new("Texture"), Instance.new("ImageLabel")
+		texture.TextureContent = content
+		label.ImageContent = content
+		texture:Destroy()
+		label:Destroy()
+		return image, content
 	end)
 	if ok and image then
-		return "live", image
+		return "live", image, content
 	end
+	local reason = tostring(image)
 	if typeof(getcustomasset) == "function" and typeof(writefile) == "function" then
 		return "files"
 	end
-	error("ShaderDraw: this game blocks EditableImage and getcustomasset/writefile are unavailable", 3)
+	error("ShaderDraw: live images failed (" .. reason .. ") and getcustomasset/writefile are unavailable", 3)
 end
 
 function ShaderDraw.new(theme, props)
@@ -391,12 +402,13 @@ function ShaderDraw.new(theme, props)
 		values.Theme = theme
 	end
 
-	local backend, image = pickBackend()
+	local backend, image, content = pickBackend()
 	local self = setmetatable({
 		_props = values,
 		_backend = backend,
 		_image = image or false,
-		_content = if image then Content.fromObject(image) else false,
+		_content = content or false,
+		_error = false,
 		_pixels = buffer.create(N * N * 4),
 		_targets = {}, -- [root] = { textures, connections, outline }
 		_labels = {},
@@ -415,10 +427,10 @@ function ShaderDraw.new(theme, props)
 	active[self] = true
 	self:_rebuild()
 	table.insert(self._connections, RunService.Heartbeat:Connect(function(dt)
-		self:_step(dt)
+		self:_try("drawing", self._step, self, dt)
 	end))
 	table.insert(self._connections, RunService.PreRender:Connect(function()
-		self:_glow()
+		self:_try("glow", self._glow, self)
 	end))
 	return self
 end
@@ -427,6 +439,33 @@ function ShaderDraw.clear()
 	for shader in table.clone(active) do
 		shader:Remove()
 	end
+end
+
+-- Runs one part of the shader; an error there is kept for Status() and
+-- reported once instead of silently repeating every frame
+function Shader:_try(what, callback, ...)
+	local ok, message = pcall(callback, ...)
+	if not ok and not self._error then
+		self._error = what .. ": " .. tostring(message)
+		warn("[ShaderDraw] " .. self._error)
+	end
+	return ok
+end
+
+-- What the shader is doing right now, for troubleshooting
+function Shader:Status()
+	local parts = 0
+	for _, target in self._targets do
+		for _ in target.textures do
+			parts += 1 / 6 -- one texture per face
+		end
+	end
+	return {
+		Mode = self._backend,
+		Ready = self._palette ~= false and (self._backend == "live" or self._frames ~= false),
+		Parts = math.round(parts),
+		Error = self._error or nil,
+	}
 end
 
 function Shader:_rebuild()
@@ -439,7 +478,12 @@ function Shader:_rebuild()
 				return
 			end
 		end
-		local fields = bakeFields(self._props.Theme, self._props.Seed, self._props.BlobSize)
+		local fields
+		if not self:_try("pattern", function()
+			fields = bakeFields(self._props.Theme, self._props.Seed, self._props.BlobSize)
+		end) then
+			return
+		end
 		if self._dead or self._version ~= version then
 			return
 		end
@@ -452,7 +496,7 @@ end
 function Shader:_bakeFiles()
 	local version = self._bakeVersion + 1
 	self._bakeVersion = version
-	task.spawn(function()
+	task.spawn(self._try, self, "image files", function()
 		task.wait(0.25) -- let a dragged colour picker settle
 		if self._dead or self._bakeVersion ~= version then
 			return
@@ -711,7 +755,7 @@ function Shader:Attach(root)
 		if not part:IsA("BasePart") or part.Transparency >= 1 or part.Name == "ShaderDrawGlow" or target.shells[part] then
 			return
 		end
-		self:_addShell(target, part)
+		self:_try("glow", self._addShell, self, target, part)
 		for _, face in Enum.NormalId:GetEnumItems() do
 			local texture = Instance.new("Texture")
 			texture.Name = "ShaderDraw"

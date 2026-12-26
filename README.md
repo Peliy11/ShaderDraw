@@ -31,6 +31,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/ma
 | `shader:Detach(instance)` | Removes it from that instance. |
 | `shader:Square(props)` | Returns an `ImageLabel` filled with the shader. Takes ImageLabel properties plus `Corner` and `Parent`. |
 | `shader:Remove()` | Removes everything this shader made. |
+| `shader:Status()` | Returns `Mode`, `Ready`, `Parts` and `Error`, for troubleshooting. |
 | `ShaderDraw.clear()` | Removes every shader. |
 
 ## Properties
