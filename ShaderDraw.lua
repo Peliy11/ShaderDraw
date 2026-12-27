@@ -317,7 +317,7 @@ local GLOW_LAYERS = 6
 local HIDDEN = CFrame.new(0, 1e5, 0)
 
 local Shader = {}
-local ShaderDraw = { Themes = Themes, Defaults = Defaults, Version = "1.2.1" }
+local ShaderDraw = { Themes = Themes, Defaults = Defaults, Version = "1.3.0" }
 local active = {}
 
 local function check(key, value)
@@ -414,6 +414,9 @@ function ShaderDraw.new(theme, props)
 		_labels = {},
 		_connections = {},
 		_fields = false,
+		_custom = false, -- frames from SetFrames, shown instead of the theme
+		_aspect = 1,
+		_files = {},
 		_frames = false,
 		_palette = false,
 		_paletteDirty = false,
@@ -421,6 +424,7 @@ function ShaderDraw.new(theme, props)
 		_bakeVersion = 0,
 		_time = 0,
 		_next = 0,
+		_layoutIn = 0,
 		_frame = 0,
 		_dead = false,
 	}, meta)
@@ -462,7 +466,7 @@ function Shader:Status()
 	end
 	return {
 		Mode = self._backend,
-		Ready = self._palette ~= false and (self._backend == "live" or self._frames ~= false),
+		Ready = (self._custom ~= false or self._palette ~= false) and (self._backend == "live" or self._frames ~= false),
 		Parts = math.round(parts),
 		Error = self._error or nil,
 	}
@@ -534,8 +538,177 @@ function Shader:_bakeFiles()
 	end)
 end
 
+-- Plays your own pictures instead of the theme. frames is a list of
+-- { pixels = buffer of 256x256 RGBA, seconds = number, png = optional string }.
+-- One picture is spread over the whole character; aspect is its width / height.
+-- Pass nil to go back to the theme.
+function Shader:SetFrames(frames, aspect)
+	assert(frames == nil or typeof(frames) == "table" and #frames > 0, "ShaderDraw: SetFrames expects a list of frames")
+	for _, frame in frames or {} do
+		assert(typeof(frame.pixels) == "buffer" and buffer.len(frame.pixels) == N * N * 4,
+			"ShaderDraw: every frame needs 256x256 RGBA pixels")
+	end
+	rawset(self, "_custom", frames or false)
+	rawset(self, "_aspect", aspect or 1)
+	rawset(self, "_frames", false)
+	self._bakeVersion += 1
+	self._frame, self._next, self._layoutIn = 0, 0, 0
+	self._paletteDirty = not frames
+	if frames and self._backend == "files" then
+		self:_writeFrames(frames, self._bakeVersion)
+	end
+	self:_style()
+	return self
+end
+
+function Shader:_writeFrames(frames, version)
+	task.spawn(self._try, self, "image files", function()
+		if typeof(makefolder) == "function" and not (typeof(isfolder) == "function" and isfolder(FOLDER)) then
+			makefolder(FOLDER)
+		end
+		local id = floor(os.clock() * 1000) % 1e8
+		local assets, preload = {}, {}
+		for i, frame in frames do
+			local path = ("%s/custom_%d_%03d.png"):format(FOLDER, id, i)
+			writefile(path, frame.png or encodePNG(frame.pixels))
+			table.insert(self._files, path)
+			assets[i] = getcustomasset(path)
+			local decal = Instance.new("Decal")
+			decal.Texture = assets[i]
+			table.insert(preload, decal)
+			task.wait()
+			if self._dead or self._bakeVersion ~= version then
+				return
+			end
+		end
+		pcall(ContentProvider.PreloadAsync, ContentProvider, preload)
+		if self._dead or self._bakeVersion ~= version then
+			return
+		end
+		rawset(self, "_preload", preload)
+		rawset(self, "_frames", assets)
+	end)
+end
+
+function Shader:_stepCustom(dt)
+	self._layoutIn -= dt
+	if self._layoutIn <= 0 then
+		self._layoutIn = 1 -- limbs and scaling can arrive late after a respawn
+		self:_layout()
+	end
+	if self._backend == "files" and not self._frames then
+		return
+	end
+	self._next -= math.min(dt, 0.25) * self._props.Speed
+	if self._next > 0 or self._frame > 0 and #self._custom == 1 then
+		return
+	end
+	while self._next <= 0 do
+		self._frame = self._frame % #self._custom + 1
+		self._next += math.max(self._custom[self._frame].seconds, 0.02)
+	end
+	if self._backend == "files" then
+		self:_show(self._frames[self._frame])
+	else
+		self._image:WritePixelsBuffer(Vector2.zero, Vector2.new(N, N), self._custom[self._frame].pixels)
+	end
+end
+
+-- Where every part sits when the character stands still, relative to its root
+local function restPose(root)
+	local base = root:FindFirstChild("HumanoidRootPart") or root:FindFirstChildWhichIsA("BasePart", true) or root
+	local links = {}
+	local function link(a, b, offset)
+		if a and b then
+			links[a], links[b] = links[a] or {}, links[b] or {}
+			links[a][b], links[b][a] = offset, offset:Inverse()
+		end
+	end
+	for _, joint in root:GetDescendants() do
+		if joint:IsA("JointInstance") then
+			link(joint.Part0, joint.Part1, joint.C0 * joint.C1:Inverse())
+		elseif joint:IsA("AnimationConstraint") or joint:IsA("RigidConstraint") then
+			local a, b = joint.Attachment0, joint.Attachment1
+			if a and b and a.Parent:IsA("BasePart") and b.Parent:IsA("BasePart") then
+				link(a.Parent, b.Parent, a.CFrame * b.CFrame:Inverse())
+			end
+		end
+	end
+	local rest, queue = { [base] = CFrame.identity }, { base }
+	while #queue > 0 do
+		local part = table.remove(queue)
+		for other, offset in links[part] or {} do
+			if not rest[other] then
+				rest[other] = rest[part] * offset
+				table.insert(queue, other)
+			end
+		end
+	end
+	return rest, base
+end
+
+-- Lines up the textures so all parts together show one picture
+function Shader:_layout()
+	local p = self._props
+	for root, target in self._targets do
+		local rest, base = restPose(root)
+		local low, high = Vector3.one * math.huge, Vector3.one * -math.huge
+		local places = {}
+		for texture in target.textures do
+			local part = texture.Parent
+			if part and not places[part] then
+				local place = (rest[part] or base.CFrame:ToObjectSpace(part.CFrame)).Position
+				places[part] = place
+				if part.Parent == root or part == root then -- hats and tools do not stretch the picture
+					low, high = low:Min(place - part.Size / 2), high:Max(place + part.Size / 2)
+				end
+			end
+		end
+		if low.X > high.X then
+			for part, place in places do
+				low, high = low:Min(place - part.Size / 2), high:Max(place + part.Size / 2)
+			end
+		end
+		local middle, span = (low + high) / 2, high - low
+		local tall = math.max(span.Y, span.X / self._aspect, 0.05) * math.max(p.Scale, 0.01)
+		local wide = tall * self._aspect
+		for texture in target.textures do
+			local part = texture.Parent
+			if not part then
+				continue
+			end
+			local place, face = places[part] - middle, texture.Face
+			-- blocks start a texture at the corner of the face, meshes at its centre
+			local half = if part:IsA("TriangleMeshPart") then Vector3.zero else part.Size / 2
+			-- how far into the picture this face starts, from its left and top edge
+			local left, top = wide / 2, tall / 2 - place.Y - half.Y
+			if face == Enum.NormalId.Front then
+				left += -place.X - half.X
+			elseif face == Enum.NormalId.Back then
+				left += place.X - half.X
+			elseif face == Enum.NormalId.Right then
+				left += -place.Z - half.Z
+			elseif face == Enum.NormalId.Left then
+				left += place.Z - half.Z
+			else
+				left += place.X - half.X
+				top = tall / 2 + place.Z - half.Z
+			end
+			texture.StudsPerTileU, texture.StudsPerTileV = wide, tall
+			texture.OffsetStudsU = left + p.Offset.X
+			texture.OffsetStudsV = top + p.Offset.Y
+		end
+	end
+end
+
 function Shader:_step(dt)
 	local p = self._props
+	if self._custom and p.Visible and (next(self._targets) or #self._labels > 0) then
+		self:_stepCustom(dt)
+		return
+	elseif self._custom then
+		return
+	end
 	if not self._fields or not p.Visible or (next(self._targets) == nil and #self._labels == 0) then
 		return
 	end
@@ -586,6 +759,9 @@ function Shader:_styleTexture(texture)
 	local b = p.Brightness
 	texture.Color3 = Color3.new(b, b, b)
 	texture.Transparency = if p.Visible then p.Transparency else 1
+	if self._custom then
+		return -- _layout places these
+	end
 	texture.StudsPerTileU = STUDS_PER_TILE * math.max(p.Scale, 0.01)
 	texture.StudsPerTileV = texture.StudsPerTileU
 	texture.OffsetStudsU = p.Offset.X
@@ -594,11 +770,16 @@ end
 
 function Shader:_style()
 	local p = self._props
-	for _, target in self._targets do
+	for root, target in self._targets do
 		for texture in target.textures do
 			self:_styleTexture(texture)
 		end
 		target.outline.Enabled = p.Visible and p.Outline
+		for shirt in target.shirts do
+			self:_try("t-shirt", function()
+				shirt.Parent = if p.Visible then nil else root
+			end)
+		end
 		target.outline.OutlineColor = p.OutlineColor
 		target.outline.OutlineTransparency = p.OutlineTransparency
 		local alpha = 1 - (1 - math.clamp(p.GlowStrength, 0, 0.99)) ^ (1 / GLOW_LAYERS)
@@ -613,6 +794,9 @@ function Shader:_style()
 		label.Visible = p.Visible
 		label.ImageTransparency = p.Transparency
 		label.TileSize = UDim2.fromOffset(N * p.Scale, N * p.Scale)
+	end
+	if self._custom then
+		self:_layout()
 	end
 end
 
@@ -747,11 +931,15 @@ function Shader:Attach(root)
 		return self
 	end
 
-	local target = { textures = {}, connections = {}, shells = {}, glow = Instance.new("Model") }
+	local target = { textures = {}, connections = {}, shells = {}, shirts = {}, glow = Instance.new("Model") }
 	target.glow.Name = "ShaderDrawGlow"
 	self._targets[root] = target
 
 	local function cover(part)
+		if part:IsA("ShirtGraphic") then -- R6 draws T-shirts on top of textures
+			target.shirts[part] = true
+			return
+		end
 		if not part:IsA("BasePart") or part.Transparency >= 1 or part.Name == "ShaderDrawGlow" or target.shells[part] then
 			return
 		end
@@ -791,6 +979,13 @@ function Shader:Attach(root)
 		if part:IsA("BasePart") then
 			cover(part)
 			self:_style()
+		elseif part:IsA("ShirtGraphic") and not target.shirts[part] then
+			task.defer(function()
+				if self._targets[root] == target then
+					cover(part)
+					self:_style()
+				end
+			end)
 		end
 	end))
 	table.insert(target.connections, root.DescendantRemoving:Connect(function(part)
@@ -826,6 +1021,11 @@ function Shader:Detach(root)
 	end
 	target.outline:Destroy()
 	target.glow:Destroy()
+	for shirt in target.shirts do
+		pcall(function()
+			shirt.Parent = root
+		end)
+	end
 	return self
 end
 
@@ -869,6 +1069,9 @@ function Shader:AttachCharacter()
 	end
 	table.insert(self._connections, player.CharacterAdded:Connect(function(character)
 		self:Attach(character)
+	end))
+	table.insert(self._connections, player.CharacterRemoving:Connect(function(character)
+		self:Detach(character)
 	end))
 	return self
 end
@@ -928,6 +1131,11 @@ function Shader:Remove()
 	end
 	self._dead = true
 	active[self] = nil
+	if typeof(delfile) == "function" then
+		for _, path in self._files do
+			pcall(delfile, path)
+		end
+	end
 	for _, connection in self._connections do
 		connection:Disconnect()
 	end

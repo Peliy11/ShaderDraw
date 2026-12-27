@@ -32,6 +32,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/ma
 | `shader:Square(props)` | Returns an `ImageLabel` filled with the shader. Takes ImageLabel properties plus `Corner` and `Parent`. |
 | `shader:Remove()` | Removes everything this shader made. |
 | `shader:Status()` | Returns `Mode`, `Ready`, `Parts` and `Error`, for troubleshooting. |
+| `shader:SetFrames(frames, aspect)` | Plays your own pictures instead of the theme, spread over the whole character. Each frame is `{ pixels = buffer, seconds = number }` with 256x256 RGBA pixels. `nil` goes back to the theme. |
 | `ShaderDraw.clear()` | Removes every shader. |
 
 ## Properties
@@ -76,14 +77,15 @@ Where the game allows `EditableImage` it updates live. Where it does not, 32 loo
 frames are saved as PNGs in a `ShaderDraw` folder and shown with `getcustomasset`.
 That mode takes a few seconds to appear and to change colour, and is less smooth.
 
-## GIF overlay
+## GIFs on your character
 
-`gif.lua` is a separate script that puts an animated GIF on your screen in Madium:
+`gif.lua` wraps an animated GIF around your own character in Madium, or shows it on
+your screen:
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/gif.lua"))()
 ```
 
-Drag to move it and scroll over it to resize. J opens a GIF from your PC, P pauses,
-H hides and Delete removes it. To start with a different GIF, change `SOURCE` at the
-top of the file.
+B switches between body and screen, J opens a GIF from your PC, P pauses, H hides and
+Delete removes it. On screen, drag to move it and scroll over it to resize. The starting
+GIF, glow colour and sizes are at the top of the file.

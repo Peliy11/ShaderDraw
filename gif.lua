@@ -1,10 +1,18 @@
--- GIF overlay for Madium: puts an animated GIF on your screen.
---   Drag it with the mouse, scroll over it to resize
---   J = open a GIF from your PC    P = pause    H = hide    Delete = remove
+-- GIF player for Madium: wraps an animated GIF around your character,
+-- or shows it on your screen.
+--   B = switch between body and screen    J = open a GIF from your PC
+--   P = pause    H = hide    Delete = remove
+--   On screen: drag it with the mouse, scroll over it to resize
 local SOURCE = "https://upload.wikimedia.org/wikipedia/commons/2/2c/Rotating_earth_%28large%29.gif" -- link or workspace file
+local ON_BODY = true -- true: on your character, false: on your screen
+local GLOW = Color3.new(1, 1, 1) -- outline and glow on your character, or false for none
+
+-- Screen mode
 local HEIGHT = 220 -- starting height in pixels
 local ROUNDING = 12 -- corner radius
 local OPACITY = 1 -- 0 invisible, 1 solid
+
+local LIBRARY = "https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/ShaderDraw.lua"
 
 ---------------------------------------------------------------- GIF decoder
 
@@ -110,8 +118,9 @@ local function gifSize(bytes)
 	return string.unpack("<I2I2", bytes, 7)
 end
 
--- Returns { {png, seconds}, ... }, following GIF transparency and disposal rules
-local function decodeGif(bytes, progress)
+-- Returns { {png, seconds}, ... }, following GIF transparency and disposal rules.
+-- With side set, frames are side x side and also have their raw pixels.
+local function decodeGif(bytes, progress, side, wantPng)
 	local w, h = gifSize(bytes)
 	assert(w > 0 and h > 0 and w * h <= 4096 * 4096, "this GIF is too large")
 	local data, length = buffer.fromstring(bytes), #bytes
@@ -161,6 +170,10 @@ local function decodeGif(bytes, progress)
 	local kept = math.ceil(total / every)
 	local scale = math.min(1, MAX_SIDE / math.max(w, h), math.sqrt(MAX_BYTES / (kept * w * h * 4)))
 	local outW, outH = math.max(1, math.round(w * scale)), math.max(1, math.round(h * scale))
+
+	if side then
+		outW, outH = side, side
+	end
 
 	local canvas = buffer.create(w * h * 4)
 	local frames = {}
@@ -291,7 +304,7 @@ local function decodeGif(bytes, progress)
 
 			if index % every == 0 then
 				local image = canvas
-				if outW ~= w or outH ~= h then
+				if side or outW ~= w or outH ~= h then
 					image = buffer.create(outW * outH * 4)
 					for oy = 0, outH - 1 do
 						local row = (oy * h // outH) * w
@@ -300,7 +313,11 @@ local function decodeGif(bytes, progress)
 						end
 					end
 				end
-				table.insert(frames, { png = encodePng(image, outW, outH), seconds = delay })
+				table.insert(frames, {
+					pixels = if side then image else nil,
+					png = if not side or wantPng then encodePng(image, outW, outH) else nil,
+					seconds = delay,
+				})
 			else
 				frames[#frames].seconds += delay
 			end
@@ -466,7 +483,51 @@ function Gif.new(bytes, props, progress)
 	})
 end
 
----------------------------------------------------------------- Overlay
+---------------------------------------------------------------- Body
+
+local library
+local function newBody(bytes, progress)
+	if not library then
+		local chunk, problem = loadstring(game:HttpGet(LIBRARY))
+		library = assert(chunk, problem)()
+	end
+	local w, h = gifSize(bytes)
+	local shader = library.new("Thunder", {
+		Brightness = 1, GlowStrength = 0.2, Outline = GLOW ~= false, Glow = GLOW ~= false,
+		OutlineColor = GLOW or Color3.new(1, 1, 1), GlowColor = GLOW or Color3.new(1, 1, 1),
+	})
+	local ok, problem = pcall(function()
+		local frames = decodeGif(bytes, progress, 256, shader:Status().Mode == "files")
+		shader:SetFrames(frames, w / h)
+		shader:AttachCharacter()
+	end)
+	if not ok then
+		shader:Remove()
+		error(problem, 0)
+	end
+	local methods = { OnBody = true, Shader = shader, Playing = true }
+	function methods.Remove()
+		shader:Remove()
+	end
+	return setmetatable({}, {
+		__index = function(_, key)
+			if key == "Visible" then
+				return shader.Visible
+			end
+			return methods[key]
+		end,
+		__newindex = function(_, key, value)
+			if key == "Visible" then
+				shader.Visible = value
+			elseif key == "Playing" then
+				methods.Playing = value
+				shader.Speed = if value then 1 else 0
+			end
+		end,
+	})
+end
+
+---------------------------------------------------------------- Controls
 
 local env = getgenv and getgenv() or _G
 if env.GifOverlay then
@@ -477,6 +538,7 @@ local UserInputService = game:GetService("UserInputService")
 local ContextActionService = game:GetService("ContextActionService")
 local gif, grab
 local alive, busy = true, false
+local onBody, lastBytes, place = ON_BODY, nil, nil
 local connections = {}
 
 local label = Drawing.new("Text")
@@ -513,12 +575,18 @@ local function play(getBytes)
 		end
 		local w, h = gifSize(bytes)
 		local size = Vector2.new(HEIGHT * w / h, HEIGHT)
-		local new = Gif.new(bytes, {
-			Position = if gif then gif.Position else Vector2.new(24, 164),
-			Size = size, Rounding = ROUNDING, Transparency = OPACITY,
-		}, function(done)
+		local function progress(done)
 			say(("Loading GIF... %d%%"):format(done * 100))
-		end)
+		end
+		if gif and not gif.OnBody then
+			place = gif.Position
+		end
+		local new = if onBody
+			then newBody(bytes, progress)
+			else Gif.new(bytes, {
+				Position = place or Vector2.new(24, 164),
+				Size = size, Rounding = ROUNDING, Transparency = OPACITY,
+			}, progress)
 		if not alive then
 			new.Remove()
 			return
@@ -526,10 +594,12 @@ local function play(getBytes)
 		if gif then
 			gif.Remove()
 		end
-		gif = new
-		local mode = if new.Native then "native GIF object" else new.FrameCount .. " frames, Image mode"
+		gif, lastBytes = new, bytes
+		local mode = if new.OnBody then "On your character (" .. new.Shader:Status().Mode .. " mode)"
+			elseif new.Native then "native GIF object" else new.FrameCount .. " frames, Image mode"
 		print("[Gif] playing, " .. mode)
-		say(mode .. "\nDrag to move, scroll to resize\nJ open   P pause   H hide   Delete remove", 8)
+		say(mode .. (if new.OnBody then "" else "\nDrag to move, scroll to resize")
+			.. "\nB body/screen   J open   P pause   H hide   Delete remove", 8)
 	end)
 	if not ok then
 		warn("[Gif] " .. tostring(problem))
@@ -539,7 +609,7 @@ local function play(getBytes)
 end
 
 local function hovering()
-	if not gif or not gif.Visible then
+	if not gif or gif.OnBody or not gif.Visible then
 		return false
 	end
 	local offset = UserInputService:GetMouseLocation() - gif.Position
@@ -571,7 +641,7 @@ ContextActionService:BindActionAtPriority("GifOverlayResize", function(_, _, inp
 end, false, PRIORITY, Enum.UserInputType.MouseWheel)
 
 table.insert(connections, UserInputService.InputChanged:Connect(function(input)
-	if grab and gif and input.UserInputType == Enum.UserInputType.MouseMovement then
+	if grab and gif and not gif.OnBody and input.UserInputType == Enum.UserInputType.MouseMovement then
 		gif.Position = UserInputService:GetMouseLocation() - grab
 	end
 end))
@@ -604,6 +674,11 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, ty
 		play(function()
 			local item = openfiledialog({ title = "Choose a GIF", extensionFilter = { "gif" } })
 			return item and item:Read()
+		end)
+	elseif gif and not busy and input.KeyCode == Enum.KeyCode.B then
+		onBody = not onBody
+		play(function()
+			return lastBytes
 		end)
 	elseif gif and input.KeyCode == Enum.KeyCode.H then
 		gif.Visible = not gif.Visible
