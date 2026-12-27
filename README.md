@@ -75,3 +75,15 @@ Roblox scripts cannot run GPU shaders, so the pattern is computed on the CPU.
 Where the game allows `EditableImage` it updates live. Where it does not, 32 looping
 frames are saved as PNGs in a `ShaderDraw` folder and shown with `getcustomasset`.
 That mode takes a few seconds to appear and to change colour, and is less smooth.
+
+## GIF overlay
+
+`gif.lua` is a separate script that puts an animated GIF on your screen in Madium:
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/gif.lua"))()
+```
+
+Drag to move it and scroll over it to resize. J opens a GIF from your PC, P pauses,
+H hides and Delete removes it. To start with a different GIF, change `SOURCE` at the
+top of the file.
