@@ -83,7 +83,7 @@ That mode takes a few seconds to appear and to change colour, and is less smooth
 your screen:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/gif.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/gif.lua", true))()
 ```
 
 B switches between body and screen, J opens a GIF from your PC, P pauses, H hides and

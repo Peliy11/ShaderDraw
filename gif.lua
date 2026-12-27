@@ -12,7 +12,8 @@ local HEIGHT = 220 -- starting height in pixels
 local ROUNDING = 12 -- corner radius
 local OPACITY = 1 -- 0 invisible, 1 solid
 
-local LIBRARY = "https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/ShaderDraw.lua"
+-- The exact library version this script needs, so a cached old copy is never used
+local LIBRARY = "https://raw.githubusercontent.com/Peliy11/ShaderDraw/47d6b59dff905d219e2a45e4aa20255aa69b9109/ShaderDraw.lua"
 
 ---------------------------------------------------------------- GIF decoder
 
