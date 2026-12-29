@@ -308,6 +308,7 @@ local Defaults = {
 	GlowColor = Color3.fromRGB(239, 120, 227),
 	GlowSize = 12, -- halo width in pixels
 	GlowStrength = 0.45, -- 0 to 1
+	ScreenSpace = false, -- the item becomes a window into one flat picture; set before attaching
 }
 
 local REPAINT = { Color = true, Background = true, Intensity = true, LineWidth = true }
@@ -317,7 +318,7 @@ local GLOW_LAYERS = 6
 local HIDDEN = CFrame.new(0, 1e5, 0)
 
 local Shader = {}
-local ShaderDraw = { Themes = Themes, Defaults = Defaults, Version = "1.3.0" }
+local ShaderDraw = { Themes = Themes, Defaults = Defaults, Version = "1.4.0" }
 local active = {}
 
 local function check(key, value)
@@ -434,6 +435,7 @@ function ShaderDraw.new(theme, props)
 		self:_try("drawing", self._step, self, dt)
 	end))
 	table.insert(self._connections, RunService.PreRender:Connect(function()
+		self:_try("screen space", self._project, self)
 		self:_try("glow", self._glow, self)
 	end))
 	return self
@@ -458,16 +460,21 @@ end
 
 -- What the shader is doing right now, for troubleshooting
 function Shader:Status()
-	local parts = 0
+	local parts, skins = 0, 0
 	for _, target in self._targets do
 		for _ in target.textures do
 			parts += 1 / 6 -- one texture per face
+		end
+		for _ in target.skins do
+			parts += 1
+			skins += 1
 		end
 	end
 	return {
 		Mode = self._backend,
 		Ready = (self._custom ~= false or self._palette ~= false) and (self._backend == "live" or self._frames ~= false),
 		Parts = math.round(parts),
+		ScreenParts = skins, -- parts drawn in screen space
 		Error = self._error or nil,
 	}
 end
@@ -591,11 +598,6 @@ function Shader:_writeFrames(frames, version)
 end
 
 function Shader:_stepCustom(dt)
-	self._layoutIn -= dt
-	if self._layoutIn <= 0 then
-		self._layoutIn = 1 -- limbs and scaling can arrive late after a respawn
-		self:_layout()
-	end
 	if self._backend == "files" and not self._frames then
 		return
 	end
@@ -610,7 +612,7 @@ function Shader:_stepCustom(dt)
 	if self._backend == "files" then
 		self:_show(self._frames[self._frame])
 	else
-		self._image:WritePixelsBuffer(Vector2.zero, Vector2.new(N, N), self._custom[self._frame].pixels)
+		self:_write(self._custom[self._frame].pixels)
 	end
 end
 
@@ -654,9 +656,21 @@ function Shader:_layout()
 		local rest, base = restPose(root)
 		local low, high = Vector3.one * math.huge, Vector3.one * -math.huge
 		local places = {}
+		local parts = {}
 		for texture in target.textures do
-			local part = texture.Parent
-			if part and not places[part] then
+			if texture.Parent then
+				parts[texture.Parent] = true
+			end
+		end
+		for part, skin in target.skins do
+			parts[part] = true
+			if (part.Size - skin.partSize).Magnitude > 0.01 then -- rescaled
+				self:_removeSkin(target, part)
+				task.spawn(self._try, self, "mesh", self._addSkin, self, target, part)
+			end
+		end
+		for part in parts do
+			if not places[part] then
 				local place = (rest[part] or base.CFrame:ToObjectSpace(part.CFrame)).Position
 				places[part] = place
 				if part.Parent == root or part == root then -- hats and tools do not stretch the picture
@@ -672,9 +686,10 @@ function Shader:_layout()
 		local middle, span = (low + high) / 2, high - low
 		local tall = math.max(span.Y, span.X / self._aspect, 0.05) * math.max(p.Scale, 0.01)
 		local wide = tall * self._aspect
+		target.base, target.middle, target.tall = base, middle, tall
 		for texture in target.textures do
 			local part = texture.Parent
-			if not part then
+			if not part or not self._custom then
 				continue
 			end
 			local place, face = places[part] - middle, texture.Face
@@ -703,6 +718,13 @@ end
 
 function Shader:_step(dt)
 	local p = self._props
+	if self._custom or p.ScreenSpace then
+		self._layoutIn -= dt
+		if self._layoutIn <= 0 then
+			self._layoutIn = 1 -- limbs and scaling can arrive late after a respawn
+			self:_layout()
+		end
+	end
 	if self._custom and p.Visible and (next(self._targets) or #self._labels > 0) then
 		self:_stepCustom(dt)
 		return
@@ -739,7 +761,17 @@ function Shader:_step(dt)
 		self._next = 1 / math.max(p.FPS, 1)
 		render(self._pixels, self._fields, self._palette,
 			floor(t * 7), floor(t * 11), floor(-t * 9), floor(-t * 5), floor(sin(t * 0.9) * 70))
-		self._image:WritePixelsBuffer(Vector2.zero, Vector2.new(N, N), self._pixels)
+		self:_write(self._pixels)
+	end
+end
+
+function Shader:_write(pixels)
+	local size = Vector2.new(N, N)
+	self._image:WritePixelsBuffer(Vector2.zero, size, pixels)
+	for _, target in self._targets do
+		if target.image then
+			target.image:WritePixelsBuffer(Vector2.zero, size, pixels)
+		end
 	end
 end
 
@@ -747,6 +779,9 @@ function Shader:_show(asset)
 	for _, target in self._targets do
 		for texture in target.textures do
 			texture.Texture = asset
+		end
+		for _, skin in target.skins do
+			skin.mesh.TextureID = asset
 		end
 	end
 	for _, label in self._labels do
@@ -775,6 +810,9 @@ function Shader:_style()
 			self:_styleTexture(texture)
 		end
 		target.outline.Enabled = p.Visible and p.Outline
+		for _, skin in target.skins do
+			skin.mesh.Transparency = p.Transparency
+		end
 		for shirt in target.shirts do
 			self:_try("t-shirt", function()
 				shirt.Parent = if p.Visible then nil else root
@@ -795,8 +833,267 @@ function Shader:_style()
 		label.ImageTransparency = p.Transparency
 		label.TileSize = UDim2.fromOffset(N * p.Scale, N * p.Scale)
 	end
-	if self._custom then
+	if self._custom or p.ScreenSpace then
 		self:_layout()
+	end
+end
+
+----------------------------------------------------------------------
+-- Screen space
+--
+-- Each part gets a copy whose texture coordinates are worked out again every
+-- frame from where its points land on the screen. The picture then stays flat
+-- to the camera and the body only decides where it is visible.
+----------------------------------------------------------------------
+
+local function firstPerson(camera)
+	return (camera.CFrame.Position - camera.Focus.Position).Magnitude < 1
+end
+
+-- Box with a grid on every side; power rounds it (2 = ball, nil = sharp box)
+local function fillShape(mesh, size, power)
+	local steps = 6
+	for axis = 1, 3 do
+		for side = -1, 1, 2 do
+			local vertices, uvs = {}, {}
+			for i = 0, steps do
+				for j = 0, steps do
+					local a, b = i / steps * 2 - 1, j / steps * 2 - 1
+					local point = if axis == 1 then Vector3.new(side, a, b)
+						elseif axis == 2 then Vector3.new(b, side, a)
+						else Vector3.new(a, b, side)
+					if power then
+						point /= (abs(point.X) ^ power + abs(point.Y) ^ power + abs(point.Z) ^ power) ^ (1 / power)
+					end
+					local index = i * (steps + 1) + j
+					vertices[index] = mesh:AddVertex(point * size / 2)
+					uvs[index] = mesh:AddUV(Vector2.zero)
+				end
+			end
+			for i = 0, steps - 1 do
+				for j = 0, steps - 1 do
+					local a = i * (steps + 1) + j
+					local b, c, d = a + steps + 1, a + steps + 2, a + 1
+					if side < 0 then
+						b, d = d, b
+					end
+					for _, corners in { { a, b, c }, { a, c, d } } do
+						local face = mesh:AddTriangle(vertices[corners[1]], vertices[corners[2]], vertices[corners[3]])
+						mesh:SetFaceUVs(face, { uvs[corners[1]], uvs[corners[2]], uvs[corners[3]] })
+					end
+				end
+			end
+		end
+	end
+end
+
+-- A mesh that can still grow reserves a lot of memory, so only one exists at a
+-- time and it is swapped for a small fixed-size copy.
+local building = false
+local function buildShape(size, power)
+	while building do
+		task.wait()
+	end
+	building = true
+	local mesh, small
+	local ok, problem = pcall(function()
+		mesh = AssetService:CreateEditableMesh()
+		fillShape(mesh, size, power)
+		small = AssetService:CreateEditableMeshAsync(Content.fromObject(mesh))
+	end)
+	if mesh then
+		mesh:Destroy()
+	end
+	building = false
+	if not ok then
+		error(problem, 0)
+	end
+	return small
+end
+
+-- Returns an editable copy of how a part looks, its size and its offset from
+-- the part. Errors when the shape is unknown or the mesh may not be loaded.
+local function copyShape(part)
+	local special = part:FindFirstChildWhichIsA("DataModelMesh")
+	if part:IsA("MeshPart") then
+		local ok, mesh = pcall(AssetService.CreateEditableMeshAsync, AssetService, part.MeshContent)
+		if ok and mesh then
+			return mesh, part.Size, Vector3.zero
+		elseif part.Name == "Head" then
+			return buildShape(part.Size, 3), part.Size, Vector3.zero
+		end
+		error("mesh not available")
+	elseif special and special:IsA("SpecialMesh") then
+		if special.MeshType == Enum.MeshType.FileMesh then
+			local mesh = AssetService:CreateEditableMeshAsync(Content.fromUri(special.MeshId))
+			local ids = mesh:GetVertices()
+			local points = mesh:BatchGetValues(ids)
+			local low, high = points[1], points[1]
+			for _, point in points do
+				low, high = low:Min(point), high:Max(point)
+			end
+			local center = (low + high) / 2
+			for i, point in points do
+				points[i] = point - center
+			end
+			mesh:BatchSetValues(ids, points)
+			return mesh, (high - low) * special.Scale, center * special.Scale + special.Offset
+		elseif special.MeshType == Enum.MeshType.Head then
+			local size = Vector3.one * math.min(part.Size.X, part.Size.Y, part.Size.Z) * special.Scale
+			return buildShape(size, 3), size, special.Offset
+		elseif special.MeshType == Enum.MeshType.Sphere or special.MeshType == Enum.MeshType.Brick then
+			local size = part.Size * special.Scale
+			return buildShape(size, if special.MeshType == Enum.MeshType.Sphere then 2 else nil), size, special.Offset
+		end
+	elseif part:IsA("Part") and (part.Shape == Enum.PartType.Block or part.Shape == Enum.PartType.Ball) then
+		return buildShape(part.Size, if part.Shape == Enum.PartType.Ball then 2 else nil), part.Size, Vector3.zero
+	end
+	error("shape not supported")
+end
+
+-- Returns false when this part cannot be copied
+function Shader:_addSkin(target, part)
+	local partSize = part.Size
+	local try = (target.tries[part] or 0) + 1
+	target.tries[part] = try
+	local ok, skin = pcall(function()
+		local editable, size, offset = copyShape(part)
+		local points, ids, owner = {}, {}, {}
+		for _, face in editable:GetFaces() do
+			local uvs = editable:GetFaceUVs(face)
+			for corner, vertex in editable:GetFaceVertices(face) do
+				local uv = uvs[corner]
+				local point = editable:GetPosition(vertex)
+				if owner[uv] == nil then
+					owner[uv] = point
+					table.insert(ids, uv)
+					table.insert(points, point)
+				elseif not owner[uv]:FuzzyEq(point, 0.001) then
+					-- one coordinate shared by several points: give this corner its own
+					uv = editable:AddUV(Vector2.zero)
+					editable:SetVertexFaceUV(vertex, face, uv)
+					owner[uv] = point
+					table.insert(ids, uv)
+					table.insert(points, point)
+				end
+			end
+		end
+		-- a flat picture should not catch the light, so every normal points the same way
+		local normals = editable:GetNormals()
+		editable:BatchSetValues(normals, table.create(#normals, Vector3.new(0, -1, 0)))
+		local mesh = AssetService:CreateMeshPartAsync(Content.fromObject(editable))
+		local ratio = size / mesh.Size
+		for i, point in points do
+			points[i] = point * ratio
+		end
+		mesh.Size = size
+		mesh.Name = "ShaderDrawSkin"
+		mesh.Anchored = true
+		mesh.CanCollide, mesh.CanTouch, mesh.CanQuery, mesh.CastShadow = false, false, false, false
+		mesh.Material = Enum.Material.Neon
+		mesh.Color = Color3.new(1, 1, 1)
+		if self._backend == "live" then
+			-- Meshes stay black on an image whose earlier meshes were destroyed, as
+			-- happens on a respawn, so every item gets an image of its own.
+			if not target.image then
+				local all = Vector2.new(N, N)
+				target.image = AssetService:CreateEditableImage({ Size = all })
+				target.image:WritePixelsBuffer(Vector2.zero, all, self._image:ReadPixelsBuffer(Vector2.zero, all))
+			end
+			mesh.TextureContent = Content.fromObject(target.image)
+		elseif self._frames then
+			mesh.TextureID = self._frames[self._frame] or ""
+		end
+		return {
+			editable = editable, mesh = mesh, points = points, ids = ids, partSize = partSize,
+			uvs = table.create(#ids, Vector2.zero), offset = CFrame.new(offset),
+		}
+	end)
+	if not ok then
+		return target.tries[part] ~= try -- a newer attempt decides
+	end
+	if target.tries[part] ~= try or self._dead or target.gone or target.skins[part] or not part.Parent then
+		skin.mesh:Destroy()
+		skin.editable:Destroy()
+		return true
+	end
+	skin.mesh.Transparency = self._props.Transparency
+	skin.mesh.CFrame = HIDDEN
+	skin.mesh.Parent = target.skinModel
+	target.skins[part] = skin
+	self._layoutIn = 0
+	return true
+end
+
+local function hidePart(part, amount)
+	part.LocalTransparencyModifier = amount
+	for _, child in part:GetChildren() do
+		if child:IsA("Decal") then
+			child.LocalTransparencyModifier = amount
+		end
+	end
+end
+
+function Shader:_removeSkin(target, part)
+	local skin = target.skins[part]
+	if skin then
+		target.skins[part] = nil
+		hidePart(part, 0)
+		skin.mesh:Destroy()
+		skin.editable:Destroy()
+	end
+end
+
+function Shader:_project()
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	local p = self._props
+	local view = camera.CFrame:Inverse()
+	local close = firstPerson(camera)
+	for root, target in self._targets do
+		if next(target.skins) == nil or not target.base then
+			continue
+		end
+		if not p.Visible then
+			if target.skinModel.Parent then
+				target.skinModel.Parent = nil
+				for part in target.skins do
+					hidePart(part, 0)
+				end
+			end
+			continue
+		end
+		target.skinModel.Parent = root -- inside the item, so one outline goes around everything
+		local center = view * (target.base.CFrame * target.middle)
+		local depth = math.max(-center.Z, 0.1)
+		local cx, cy = center.X / depth, center.Y / depth
+		local ky = depth / target.tall
+		local kx = ky / self._aspect
+		cx -= p.Offset.X / depth
+		cy += p.Offset.Y / depth
+		for part, skin in target.skins do
+			hidePart(part, 1)
+			local tool = part:FindFirstAncestorWhichIsA("Tool")
+			if part.Transparency >= 1 or close and not tool then
+				skin.mesh.CFrame = HIDDEN
+				continue
+			end
+			local frame = part.CFrame * skin.offset
+			skin.mesh.CFrame = frame
+			local x, y, z, a, b, c, d, e, f, g, h, i = (view * frame):GetComponents()
+			local uvs = skin.uvs
+			for index, point in skin.points do
+				local px, py, pz = point.X, point.Y, point.Z
+				local w = 1 / math.max(-(g * px + h * py + i * pz + z), 0.05)
+				uvs[index] = Vector2.new(
+					0.5 + ((a * px + b * py + c * pz + x) * w - cx) * kx,
+					0.5 - ((d * px + e * py + f * pz + y) * w - cy) * ky
+				)
+			end
+			skin.editable:BatchSetValues(skin.ids, uvs)
+		end
 	end
 end
 
@@ -883,7 +1180,12 @@ function Shader:_glow()
 
 			local parts, frames = {}, {}
 			for part, shell in target.shells do
-				local hidden = part.Transparency >= 1 or part.LocalTransparencyModifier >= 0.9
+				local hidden = part.Transparency >= 1
+				if target.skins[part] then -- these are hidden by us
+					hidden = hidden or firstPerson(camera) and not part:FindFirstAncestorWhichIsA("Tool")
+				else
+					hidden = hidden or part.LocalTransparencyModifier >= 0.9
+				end
 				local frame = if hidden then HIDDEN else part.CFrame.Rotation + eye + (part.Position - eye) * k
 				local size, grow = part.Size * k, 2 * p.GlowSize * studsPerPixel
 				local resize = (size - shell.size).Magnitude > size.Magnitude * 0.003 or abs(grow - shell.grow) > grow * 0.02
@@ -931,19 +1233,43 @@ function Shader:Attach(root)
 		return self
 	end
 
-	local target = { textures = {}, connections = {}, shells = {}, shirts = {}, glow = Instance.new("Model") }
+	local target = { textures = {}, connections = {}, shells = {}, shirts = {}, skins = {}, redo = {}, tries = {}, glow = Instance.new("Model") }
 	target.glow.Name = "ShaderDrawGlow"
+	target.skinModel = Instance.new("Model")
+	target.skinModel.Name = "ShaderDrawSkin"
 	self._targets[root] = target
 
+	local addTextures
 	local function cover(part)
 		if part:IsA("ShirtGraphic") then -- R6 draws T-shirts on top of textures
 			target.shirts[part] = true
 			return
 		end
-		if not part:IsA("BasePart") or part.Transparency >= 1 or part.Name == "ShaderDrawGlow" or target.shells[part] then
+		if not part:IsA("BasePart") or part.Transparency >= 1 or part.Name == "ShaderDrawGlow" or part.Name == "ShaderDrawSkin" or target.shells[part] then
 			return
 		end
 		self:_try("glow", self._addShell, self, target, part)
+		if self._props.ScreenSpace then
+			task.spawn(function() -- loading a mesh takes a moment
+				if not self:_addSkin(target, part) and not target.gone and part.Parent then
+					addTextures(part)
+					self:_style()
+				end
+			end)
+		else
+			addTextures(part)
+		end
+	end
+	local function uncover(part)
+		self:_removeShell(target, part)
+		self:_removeSkin(target, part)
+		for texture in table.clone(target.textures) do
+			if texture.Parent == part then
+				texture:Destroy()
+			end
+		end
+	end
+	function addTextures(part)
 		for _, face in Enum.NormalId:GetEnumItems() do
 			local texture = Instance.new("Texture")
 			texture.Name = "ShaderDraw"
@@ -976,9 +1302,23 @@ function Shader:Attach(root)
 		cover(descendant)
 	end
 	table.insert(target.connections, root.DescendantAdded:Connect(function(part)
-		if part:IsA("BasePart") then
+		if part.Name == "ShaderDrawSkin" then
+			return
+		elseif part:IsA("BasePart") then
 			cover(part)
 			self:_style()
+		elseif part:IsA("DataModelMesh") and target.shells[part.Parent] and not target.redo[part.Parent] then
+			-- the shape of a hat can arrive after the hat itself: start that part over
+			local owner = part.Parent
+			target.redo[owner] = true
+			task.delay(0.2, function()
+				target.redo[owner] = nil
+				if self._targets[root] == target and owner:IsDescendantOf(root) then
+					uncover(owner)
+					cover(owner)
+					self:_style()
+				end
+			end)
 		elseif part:IsA("ShirtGraphic") and not target.shirts[part] then
 			task.defer(function()
 				if self._targets[root] == target then
@@ -991,12 +1331,7 @@ function Shader:Attach(root)
 	table.insert(target.connections, root.DescendantRemoving:Connect(function(part)
 		task.defer(function() -- a part that left the tool should not keep the shader
 			if part:IsA("BasePart") and not part:IsDescendantOf(root) then
-				self:_removeShell(target, part)
-				for texture in table.clone(target.textures) do
-					if texture.Parent == part then
-						texture:Destroy()
-					end
-				end
+				uncover(part)
 			end
 		end)
 	end))
@@ -1019,8 +1354,16 @@ function Shader:Detach(root)
 	for texture in table.clone(target.textures) do
 		texture:Destroy()
 	end
+	target.gone = true
+	for part in table.clone(target.skins) do
+		self:_removeSkin(target, part)
+	end
 	target.outline:Destroy()
 	target.glow:Destroy()
+	target.skinModel:Destroy()
+	if target.image then
+		target.image:Destroy()
+	end
 	for shirt in target.shirts do
 		pcall(function()
 			shirt.Parent = root
