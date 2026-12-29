@@ -1069,7 +1069,7 @@ function Shader:_project()
 		local center = view * (target.base.CFrame * target.middle)
 		local depth = math.max(-center.Z, 0.1)
 		local cx, cy = center.X / depth, center.Y / depth
-		local ky = depth / target.tall
+		local ky = 0.85 * depth / target.tall -- a little larger than the body, which looks taller up close
 		local kx = ky / self._aspect
 		cx -= p.Offset.X / depth
 		cy += p.Offset.Y / depth
