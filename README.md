@@ -90,3 +90,15 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/ma
 B switches between body and screen, J opens a GIF from your PC, P pauses, H hides and
 Delete removes it. Set `SHADER = false` to wrap the GIF around each limb instead. On screen, drag to move it and scroll over it to resize. The starting
 GIF, glow colour and sizes are at the top of the file.
+
+## Live plasma
+
+`plasma.lua` turns your own character into live plasma with a soft glow, drawn by
+Madium's HLSL shaders:
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/plasma.lua", true))()
+```
+
+[ and ] zoom out and in, H hides and Delete removes it. Colours, speed, starting zoom and
+glow are at the top of the file. It needs a Madium version with `Drawing.new("Shader")`.
