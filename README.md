@@ -33,6 +33,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/ma
 | `shader:Remove()` | Removes everything this shader made. |
 | `shader:Status()` | Returns `Mode`, `Ready`, `Parts` and `Error`, for troubleshooting. |
 | `shader:SetFrames(frames, aspect)` | Plays your own pictures instead of the theme, spread over the whole character. Each frame is `{ pixels = buffer, seconds = number }` with 256x256 RGBA pixels. `nil` goes back to the theme. |
+| `ScreenSpace = true` (property) | The character becomes a window into one flat picture instead of having it wrapped around each limb. Set it when creating the shader. Parts whose mesh Roblox won't let you copy stay wrapped. |
 | `ShaderDraw.clear()` | Removes every shader. |
 
 ## Properties
@@ -79,13 +80,13 @@ That mode takes a few seconds to appear and to change colour, and is less smooth
 
 ## GIFs on your character
 
-`gif.lua` wraps an animated GIF around your own character in Madium, or shows it on
-your screen:
+`gif.lua` turns your own character into a window onto an animated GIF in Madium, or shows
+it on your screen:
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Peliy11/ShaderDraw/main/gif.lua", true))()
 ```
 
 B switches between body and screen, J opens a GIF from your PC, P pauses, H hides and
-Delete removes it. On screen, drag to move it and scroll over it to resize. The starting
+Delete removes it. Set `SHADER = false` to wrap the GIF around each limb instead. On screen, drag to move it and scroll over it to resize. The starting
 GIF, glow colour and sizes are at the top of the file.

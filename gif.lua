@@ -3,8 +3,9 @@
 --   B = switch between body and screen    J = open a GIF from your PC
 --   P = pause    H = hide    Delete = remove
 --   On screen: drag it with the mouse, scroll over it to resize
-local SOURCE = "https://upload.wikimedia.org/wikipedia/commons/2/2c/Rotating_earth_%28large%29.gif" -- link or workspace file
+local SOURCE = "https://raw.githubusercontent.com/Peliy11/ShaderDraw/ee26451aa214c41f94390f5453894453593594d9/plasma.gif" -- link or workspace file
 local ON_BODY = true -- true: on your character, false: on your screen
+local SHADER = true -- true: your body is a window into one clean picture, false: wrapped around each limb
 local GLOW = Color3.new(1, 1, 1) -- outline and glow on your character, or false for none
 
 -- Screen mode
@@ -13,7 +14,7 @@ local ROUNDING = 12 -- corner radius
 local OPACITY = 1 -- 0 invisible, 1 solid
 
 -- The exact library version this script needs, so a cached old copy is never used
-local LIBRARY = "https://raw.githubusercontent.com/Peliy11/ShaderDraw/47d6b59dff905d219e2a45e4aa20255aa69b9109/ShaderDraw.lua"
+local LIBRARY = "https://raw.githubusercontent.com/Peliy11/ShaderDraw/ee26451aa214c41f94390f5453894453593594d9/ShaderDraw.lua"
 
 ---------------------------------------------------------------- GIF decoder
 
@@ -494,13 +495,17 @@ local function newBody(bytes, progress)
 	end
 	local w, h = gifSize(bytes)
 	local shader = library.new("Thunder", {
-		Brightness = 1, GlowStrength = 0.2, Outline = GLOW ~= false, Glow = GLOW ~= false,
+		Brightness = 1, ScreenSpace = SHADER, GlowStrength = 0.2, Outline = GLOW ~= false, Glow = GLOW ~= false,
 		OutlineColor = GLOW or Color3.new(1, 1, 1), GlowColor = GLOW or Color3.new(1, 1, 1),
 	})
 	local ok, problem = pcall(function()
 		local frames = decodeGif(bytes, progress, 256, shader:Status().Mode == "files")
 		shader:SetFrames(frames, w / h)
 		shader:AttachCharacter()
+		local deadline = os.clock() + 3 -- the body meshes take a moment
+		while SHADER and shader:Status().ScreenParts == 0 and os.clock() < deadline do
+			task.wait(0.1)
+		end
 	end)
 	if not ok then
 		shader:Remove()
@@ -596,7 +601,8 @@ local function play(getBytes)
 			gif.Remove()
 		end
 		gif, lastBytes = new, bytes
-		local mode = if new.OnBody then "On your character (" .. new.Shader:Status().Mode .. " mode)"
+		local mode = if new.OnBody then "On your character (" .. (if new.Shader:Status().ScreenParts > 0 then "shader"
+				elseif SHADER then "wrapped, this game does not allow the shader look" else "wrapped") .. ")"
 			elseif new.Native then "native GIF object" else new.FrameCount .. " frames, Image mode"
 		print("[Gif] playing, " .. mode)
 		say(mode .. (if new.OnBody then "" else "\nDrag to move, scroll to resize")
